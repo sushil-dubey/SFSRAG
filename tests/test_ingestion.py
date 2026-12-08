@@ -560,3 +560,51 @@ async def test_safe_deletion_when_physical_file_already_missing(mock_repo, temp_
     assert deleted is True
     mock_repo.delete_by_id.assert_awaited_once_with("dangling-doc-id")
 
+
+
+@pytest.mark.asyncio
+async def test_cascading_cleanup_on_document_deletion(mock_repo, temp_storage):
+    """Verify delete_document cleans up downstream MongoDB collections, ChromaDB vectors, and BM25 index."""
+    stored_path = temp_storage.save_file("cascade-doc-1", "policy.pdf", MINIMAL_VALID_PDF)
+    mock_repo.get_by_id.return_value = {
+        "document_id": "cascade-doc-1",
+        "stored_file_path": stored_path,
+    }
+    mock_repo.delete_by_id = AsyncMock(return_value=True)
+
+    mock_extraction_repo = MagicMock()
+    mock_extraction_repo.delete_by_document_id = AsyncMock(return_value=True)
+    mock_processed_repo = MagicMock()
+    mock_processed_repo.delete_by_document_id = AsyncMock(return_value=True)
+    mock_chunk_repo = MagicMock()
+    mock_chunk_repo.delete_by_document_id = AsyncMock(return_value=12)
+    mock_indexing_repo = MagicMock()
+    mock_indexing_repo.delete_chunk_embeddings_by_document_id = AsyncMock(return_value=12)
+    mock_indexing_repo.delete_tracking_by_document_id = AsyncMock(return_value=True)
+    mock_vector_repo = MagicMock()
+    mock_vector_repo.delete_vectors_by_document_id = MagicMock()
+    mock_bm25 = MagicMock()
+    mock_bm25.delete_document = MagicMock(return_value=12)
+
+    service = IngestionService(
+        repository=mock_repo,
+        storage=temp_storage,
+        extraction_repo=mock_extraction_repo,
+        processed_repo=mock_processed_repo,
+        chunk_repo=mock_chunk_repo,
+        indexing_repo=mock_indexing_repo,
+        vector_repo=mock_vector_repo,
+        bm25_provider=mock_bm25,
+    )
+
+    deleted = await service.delete_document("cascade-doc-1")
+    assert deleted is True
+    assert not Path(stored_path).exists()
+    mock_repo.delete_by_id.assert_awaited_once_with("cascade-doc-1")
+    mock_extraction_repo.delete_by_document_id.assert_awaited_once_with("cascade-doc-1")
+    mock_processed_repo.delete_by_document_id.assert_awaited_once_with("cascade-doc-1")
+    mock_chunk_repo.delete_by_document_id.assert_awaited_once_with("cascade-doc-1")
+    mock_indexing_repo.delete_chunk_embeddings_by_document_id.assert_awaited_once_with("cascade-doc-1")
+    mock_indexing_repo.delete_tracking_by_document_id.assert_awaited_once_with("cascade-doc-1")
+    mock_vector_repo.delete_vectors_by_document_id.assert_called_once_with("cascade-doc-1")
+    mock_bm25.delete_document.assert_called_once_with("cascade-doc-1")

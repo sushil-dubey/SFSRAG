@@ -129,6 +129,9 @@ class _FakeChromaCollection:
                 "metadata": metadatas[i] if metadatas else {},
             }
 
+    def add(self, ids, embeddings=None, documents=None, metadatas=None):
+        return self.upsert(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
+
     def get(self, ids=None, where=None, include=None):
         matched = []
         for id_val, item in self.items.items():
@@ -224,16 +227,11 @@ def _build_test_chunk(doc_id: str, index: int, text: str) -> DocumentChunk:
 
 @pytest.mark.asyncio
 async def test_azure_provider_embedding_success_and_dimensions():
-    """Verify provider calls Azure OpenAI client and validates 1536-dim vector output."""
-    mock_client = MagicMock()
-    mock_item_1 = MagicMock()
-    mock_item_1.embedding = [0.01] * 1536
-    mock_item_2 = MagicMock()
-    mock_item_2.embedding = [0.02] * 1536
-
-    mock_response = MagicMock()
-    mock_response.data = [mock_item_1, mock_item_2]
-    mock_client.embeddings.create = AsyncMock(return_value=mock_response)
+    """Verify provider calls LlamaIndex AzureOpenAIEmbedding and validates 1536-dim vector output."""
+    mock_embed_model = MagicMock()
+    mock_embed_model.aget_text_embedding_batch = AsyncMock(
+        return_value=[[0.01] * 1536, [0.02] * 1536]
+    )
 
     provider = AzureOpenAIEmbeddingProvider(
         endpoint="https://test.openai.azure.com/",
@@ -241,7 +239,7 @@ async def test_azure_provider_embedding_success_and_dimensions():
         api_version="2024-02-01",
         deployment_name="text-embedding-3-small",
         dimensions=1536,
-        client=mock_client,
+        embed_model=mock_embed_model,
     )
 
     assert provider.get_model_name() == "text-embedding-3-small"
@@ -253,21 +251,18 @@ async def test_azure_provider_embedding_success_and_dimensions():
     assert len(vectors[1]) == 1536
     assert vectors[0][0] == 0.01
 
-    mock_client.embeddings.create.assert_awaited_once_with(
-        input=["Section 1", "Section 2"],
-        model="text-embedding-3-small",
+    mock_embed_model.aget_text_embedding_batch.assert_awaited_once_with(
+        ["Section 1", "Section 2"]
     )
 
 
 @pytest.mark.asyncio
 async def test_azure_provider_dimension_mismatch_raises_exception():
     """Verify provider rejects responses with incorrect dimensionality."""
-    mock_client = MagicMock()
-    mock_item = MagicMock()
-    mock_item.embedding = [0.1] * 512  # Mismatched dimension (expected 1536)
-    mock_response = MagicMock()
-    mock_response.data = [mock_item]
-    mock_client.embeddings.create = AsyncMock(return_value=mock_response)
+    mock_embed_model = MagicMock()
+    mock_embed_model.aget_text_embedding_batch = AsyncMock(
+        return_value=[[0.1] * 512]  # Mismatched dimension (expected 1536)
+    )
 
     provider = AzureOpenAIEmbeddingProvider(
         endpoint="https://test.openai.azure.com/",
@@ -275,7 +270,7 @@ async def test_azure_provider_dimension_mismatch_raises_exception():
         api_version="2024-02-01",
         deployment_name="text-embedding-3-small",
         dimensions=1536,
-        client=mock_client,
+        embed_model=mock_embed_model,
     )
 
     with pytest.raises(EmbeddingException) as exc_info:
@@ -287,15 +282,10 @@ async def test_azure_provider_dimension_mismatch_raises_exception():
 @pytest.mark.asyncio
 async def test_azure_provider_invalid_numerical_values_raises_exception():
     """Verify provider rejects NaN or Inf values in embeddings."""
-    mock_client = MagicMock()
-    mock_item = MagicMock()
     bad_vec = [0.1] * 1536
     bad_vec[10] = float("nan")
-    mock_item.embedding = bad_vec
-
-    mock_response = MagicMock()
-    mock_response.data = [mock_item]
-    mock_client.embeddings.create = AsyncMock(return_value=mock_response)
+    mock_embed_model = MagicMock()
+    mock_embed_model.aget_text_embedding_batch = AsyncMock(return_value=[bad_vec])
 
     provider = AzureOpenAIEmbeddingProvider(
         endpoint="https://test.openai.azure.com/",
@@ -303,7 +293,7 @@ async def test_azure_provider_invalid_numerical_values_raises_exception():
         api_version="2024-02-01",
         deployment_name="text-embedding-3-small",
         dimensions=1536,
-        client=mock_client,
+        embed_model=mock_embed_model,
     )
 
     with pytest.raises(EmbeddingException) as exc_info:
@@ -314,8 +304,8 @@ async def test_azure_provider_invalid_numerical_values_raises_exception():
 @pytest.mark.asyncio
 async def test_azure_provider_empty_input_returns_empty():
     """Verify empty input list returns empty result without calling API."""
-    mock_client = MagicMock()
-    mock_client.embeddings.create = AsyncMock()
+    mock_embed_model = MagicMock()
+    mock_embed_model.aget_text_embedding_batch = AsyncMock()
 
     provider = AzureOpenAIEmbeddingProvider(
         endpoint="https://test.openai.azure.com/",
@@ -323,19 +313,21 @@ async def test_azure_provider_empty_input_returns_empty():
         api_version="2024-02-01",
         deployment_name="text-embedding-3-small",
         dimensions=1536,
-        client=mock_client,
+        embed_model=mock_embed_model,
     )
 
     result = await provider.embed_texts([])
     assert result == []
-    mock_client.embeddings.create.assert_not_awaited()
+    mock_embed_model.aget_text_embedding_batch.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_azure_provider_api_error_raises_embedding_exception():
-    """Verify Azure OpenAI client exceptions are caught and wrapped in EmbeddingException."""
-    mock_client = MagicMock()
-    mock_client.embeddings.create = AsyncMock(side_effect=RuntimeError("Connection timeout to Azure endpoint"))
+    """Verify LlamaIndex Azure OpenAI exceptions are caught and wrapped in EmbeddingException."""
+    mock_embed_model = MagicMock()
+    mock_embed_model.aget_text_embedding_batch = AsyncMock(
+        side_effect=RuntimeError("Connection timeout to Azure endpoint")
+    )
 
     provider = AzureOpenAIEmbeddingProvider(
         endpoint="https://test.openai.azure.com/",
@@ -343,7 +335,7 @@ async def test_azure_provider_api_error_raises_embedding_exception():
         api_version="2024-02-01",
         deployment_name="text-embedding-3-small",
         dimensions=1536,
-        client=mock_client,
+        embed_model=mock_embed_model,
     )
 
     with pytest.raises(EmbeddingException) as exc_info:

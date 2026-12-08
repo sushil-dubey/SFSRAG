@@ -1,8 +1,10 @@
 """Ingestion service implementing document upload, retrieval, listing, and deletion."""
 
+import asyncio
 import inspect
+import logging
 import math
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import uuid
 from fastapi import UploadFile
 
@@ -23,13 +25,38 @@ from app.modules.ingestion.schemas import (
 from app.modules.ingestion.storage import LocalStorageService
 from app.schemas.common import PaginatedData
 
+if TYPE_CHECKING:
+    from app.modules.bm25.base import BaseBM25IndexProvider
+    from app.modules.chunking.repository import ChunkRepository
+    from app.modules.extraction.repository import ExtractionRepository
+    from app.modules.indexing.repository import IndexingRepository, VectorIndexRepository
+    from app.modules.processing.repository import ProcessedRepository
+
+logger = logging.getLogger(__name__)
+
 
 class IngestionService:
     """Orchestrates document ingestion, file validation, storage, and persistence."""
 
-    def __init__(self, repository: DocumentRepository, storage: LocalStorageService) -> None:
+    def __init__(
+        self,
+        repository: DocumentRepository,
+        storage: LocalStorageService,
+        extraction_repo: Optional["ExtractionRepository"] = None,
+        processed_repo: Optional["ProcessedRepository"] = None,
+        chunk_repo: Optional["ChunkRepository"] = None,
+        indexing_repo: Optional["IndexingRepository"] = None,
+        vector_repo: Optional["VectorIndexRepository"] = None,
+        bm25_provider: Optional["BaseBM25IndexProvider"] = None,
+    ) -> None:
         self.repository = repository
         self.storage = storage
+        self.extraction_repo = extraction_repo
+        self.processed_repo = processed_repo
+        self.chunk_repo = chunk_repo
+        self.indexing_repo = indexing_repo
+        self.vector_repo = vector_repo
+        self.bm25_provider = bm25_provider
 
     async def upload_document(
         self,
@@ -208,4 +235,44 @@ class IngestionService:
         if staged_trash_path:
             self.storage.finalize_staged_deletion(staged_trash_path)
 
+        # 4. Cascading cleanup across downstream pipeline collections and search indexes
+        await self._cleanup_downstream_artifacts(document_id)
+
         return True
+
+    async def _cleanup_downstream_artifacts(self, document_id: str) -> Dict[str, Any]:
+        """Remove downstream extraction, processing, chunks, embeddings, vectors, and BM25 entries."""
+        summary: Dict[str, Any] = {}
+        async_tasks: List[tuple[str, Any]] = []
+        if self.extraction_repo is not None:
+            async_tasks.append(("extractions", self.extraction_repo.delete_by_document_id(document_id)))
+        if self.processed_repo is not None:
+            async_tasks.append(("processed", self.processed_repo.delete_by_document_id(document_id)))
+        if self.chunk_repo is not None:
+            async_tasks.append(("chunks", self.chunk_repo.delete_by_document_id(document_id)))
+        if self.indexing_repo is not None:
+            async_tasks.append(("embeddings", self.indexing_repo.delete_chunk_embeddings_by_document_id(document_id)))
+            async_tasks.append(("tracking", self.indexing_repo.delete_tracking_by_document_id(document_id)))
+
+        for name, coro in async_tasks:
+            try:
+                summary[name] = await coro
+            except Exception as exc:
+                logger.warning("Failed to delete %s for document_id=%s: %s", name, document_id, exc)
+
+        if self.vector_repo is not None:
+            try:
+                await asyncio.to_thread(self.vector_repo.delete_vectors_by_document_id, document_id)
+                summary["chroma_vectors"] = True
+            except Exception as exc:
+                logger.warning("Failed to delete ChromaDB vectors for document_id=%s: %s", document_id, exc)
+
+        if self.bm25_provider is not None:
+            try:
+                summary["bm25_chunks"] = await asyncio.to_thread(self.bm25_provider.delete_document, document_id)
+            except Exception as exc:
+                logger.warning("Failed to delete BM25 chunks for document_id=%s: %s", document_id, exc)
+
+        if summary:
+            logger.info("Cascading cleanup completed for document_id=%s: %s", document_id, summary)
+        return summary

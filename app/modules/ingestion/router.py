@@ -4,7 +4,19 @@ from datetime import datetime
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 
-from app.api.dependencies import AsyncDatabase, Settings, get_mongo_db, get_settings
+from app.api.dependencies import (
+    AsyncDatabase,
+    BaseBM25IndexProvider,
+    Settings,
+    get_bm25_provider,
+    get_chroma_service,
+    get_mongo_db,
+    get_settings,
+)
+from app.db.chroma import ChromaDBService
+from app.modules.chunking.repository import ChunkRepository
+from app.modules.extraction.repository import ExtractionRepository
+from app.modules.indexing.repository import IndexingRepository, VectorIndexRepository
 from app.modules.ingestion.repository import DocumentRepository
 from app.modules.ingestion.schemas import (
     DocumentFilterParams,
@@ -14,6 +26,7 @@ from app.modules.ingestion.schemas import (
 )
 from app.modules.ingestion.service import IngestionService
 from app.modules.ingestion.storage import LocalStorageService
+from app.modules.processing.repository import ProcessedRepository
 from app.schemas.common import ApiResponse, PaginatedData
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -21,15 +34,33 @@ router = APIRouter(prefix="/documents", tags=["Documents"])
 
 def get_ingestion_service(
     db: AsyncDatabase = Depends(get_mongo_db),
+    chroma: ChromaDBService = Depends(get_chroma_service),
+    bm25: BaseBM25IndexProvider = Depends(get_bm25_provider),
     settings: Settings = Depends(get_settings),
 ) -> IngestionService:
-    """Dependency provider for IngestionService."""
+    """Dependency provider for IngestionService with downstream cascading cleanup stores."""
     repository = DocumentRepository(db, collection_name=settings.DOCUMENTS_COLLECTION_NAME)
     storage = LocalStorageService(
         upload_dir=settings.UPLOAD_DIR,
         max_file_size_bytes=settings.MAX_UPLOAD_SIZE_BYTES,
     )
-    return IngestionService(repository=repository, storage=storage)
+    return IngestionService(
+        repository=repository,
+        storage=storage,
+        extraction_repo=ExtractionRepository(db, collection_name=settings.EXTRACTIONS_COLLECTION_NAME),
+        processed_repo=ProcessedRepository(db, collection_name=settings.PROCESSED_COLLECTION_NAME),
+        chunk_repo=ChunkRepository(db, collection_name=settings.CHUNKS_COLLECTION_NAME),
+        indexing_repo=IndexingRepository(
+            db,
+            embeddings_collection_name=settings.INDEXING_COLLECTION_NAME,
+            tracking_collection_name=settings.INDEXING_TRACKING_COLLECTION_NAME,
+        ),
+        vector_repo=VectorIndexRepository(
+            chroma_service=chroma,
+            collection_name=settings.CHROMA_CHUNKS_COLLECTION_NAME,
+        ),
+        bm25_provider=bm25,
+    )
 
 
 @router.post(

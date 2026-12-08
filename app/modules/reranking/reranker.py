@@ -152,19 +152,31 @@ class DeterministicV1Reranker(BaseReranker):
             return []
 
         query_terms = self._extract_query_terms(query, keywords)
+        max_rrf = max(
+            (float(c.rrf_score) for c in chunks if c.rrf_score is not None and c.rrf_score > 0.0),
+            default=0.0,
+        )
         scored_candidates: List[RankedChunk] = []
 
         for original_idx, chunk in enumerate(chunks, start=1):
             s_sem = min(1.0, max(0.0, chunk.similarity_score))
+            if s_sem == 0.0 and chunk.retrieval_mode == "hybrid" and chunk.rrf_score is not None and max_rrf > 0.0:
+                s_rrf = min(1.0, max(0.0, float(chunk.rrf_score) / max_rrf))
+                s_ret = round(s_rrf, 4)
+                ret_detail = f"ret={s_ret:.4f}(sem={s_sem:.4f},rrf_norm={s_rrf:.4f})*{self.w_sem:.2f}"
+            else:
+                s_ret = s_sem
+                ret_detail = f"sem={s_sem:.4f}*{self.w_sem:.2f}"
+
             s_lex = self._compute_lexical_score(query, chunk.content, query_terms, keywords)
             s_head = self._compute_heading_score(query, chunk.heading, chunk.heading_path, query_terms, keywords)
 
-            composite = (self.w_sem * s_sem) + (self.w_lex * s_lex) + (self.w_head * s_head)
+            composite = (self.w_sem * s_ret) + (self.w_lex * s_lex) + (self.w_head * s_head)
             composite_score = round(min(1.0, max(0.0, composite)), 4)
 
             explanation = (
                 f"rerank={composite_score:.4f} "
-                f"(sem={s_sem:.4f}*{self.w_sem:.2f} + "
+                f"({ret_detail} + "
                 f"lex={s_lex:.4f}*{self.w_lex:.2f} + "
                 f"head={s_head:.4f}*{self.w_head:.2f}) "
                 f"[ranking heuristic, not confidence probability]"

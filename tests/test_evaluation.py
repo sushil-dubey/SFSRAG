@@ -45,11 +45,11 @@ def test_load_default_dataset_v1():
     dataset_path = Path("data/evaluation/dataset_v1.json")
     dataset = load_evaluation_dataset(dataset_path)
 
-    assert dataset.version == "1.0.0"
+    assert dataset.version == "1.1.0"
     assert len(dataset.test_cases) >= 8
     # Verify first test case has all required fields
     tc = dataset.test_cases[0]
-    assert tc.id == "TC-HR-001"
+    assert tc.id == "TC-GESCI-001"
     assert tc.question
     assert tc.expected_document_ids
     assert tc.expected_answer_points

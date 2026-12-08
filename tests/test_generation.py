@@ -80,31 +80,32 @@ def _create_sample_manifest():
 
 @pytest.mark.asyncio
 async def test_azure_chat_provider_success():
-    """Verify provider successfully calls OpenAI client and returns string content."""
-    mock_client = MagicMock()
-    mock_client.chat.completions.create = AsyncMock(
-        return_value=_create_mock_chat_completion('{"answer": "Test answer", "citations": []}')
-    )
+    """Verify provider successfully calls LlamaIndex AzureOpenAI and returns string content."""
+    mock_llm = MagicMock()
+    mock_response = MagicMock()
+    mock_response.message = MagicMock(content='{"answer": "Test answer", "citations": []}')
+    mock_llm.achat = AsyncMock(return_value=mock_response)
 
     provider = AzureOpenAIChatProvider(
         endpoint="https://mock.openai.azure.com/",
         api_key="mock-key",
         api_version="2024-02-01",
         deployment_name="gpt-4o",
-        client=mock_client,
+        llm=mock_llm,
     )
 
     res = await provider.generate(system_prompt="sys", user_prompt="user")
     assert res == '{"answer": "Test answer", "citations": []}'
     assert provider.get_model_name() == "gpt-4o"
+    mock_llm.achat.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_azure_chat_provider_timeout_raises_504():
     """Verify provider wraps APITimeoutError in 504 GenerationException."""
-    mock_client = MagicMock()
+    mock_llm = MagicMock()
     mock_request = MagicMock()
-    mock_client.chat.completions.create = AsyncMock(
+    mock_llm.achat = AsyncMock(
         side_effect=APITimeoutError(request=mock_request)
     )
 
@@ -113,7 +114,7 @@ async def test_azure_chat_provider_timeout_raises_504():
         api_key="mock-key",
         api_version="2024-02-01",
         deployment_name="gpt-4o",
-        client=mock_client,
+        llm=mock_llm,
     )
 
     with pytest.raises(GenerationException) as exc_info:
@@ -126,9 +127,9 @@ async def test_azure_chat_provider_timeout_raises_504():
 @pytest.mark.asyncio
 async def test_azure_chat_provider_rate_limit_raises_429():
     """Verify provider wraps RateLimitError in 429 GenerationException."""
-    mock_client = MagicMock()
+    mock_llm = MagicMock()
     mock_response = MagicMock(status_code=429, headers={})
-    mock_client.chat.completions.create = AsyncMock(
+    mock_llm.achat = AsyncMock(
         side_effect=RateLimitError(message="Rate limited", response=mock_response, body=None)
     )
 
@@ -137,7 +138,7 @@ async def test_azure_chat_provider_rate_limit_raises_429():
         api_key="mock-key",
         api_version="2024-02-01",
         deployment_name="gpt-4o",
-        client=mock_client,
+        llm=mock_llm,
     )
 
     with pytest.raises(GenerationException) as exc_info:
@@ -149,18 +150,18 @@ async def test_azure_chat_provider_rate_limit_raises_429():
 
 @pytest.mark.asyncio
 async def test_azure_chat_provider_empty_choices_raises_502():
-    """Verify provider raises GenerationException when choices list is empty."""
-    mock_client = MagicMock()
+    """Verify provider raises GenerationException when response message content is empty."""
+    mock_llm = MagicMock()
     mock_response = MagicMock()
-    mock_response.choices = []
-    mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
+    mock_response.message = None
+    mock_llm.achat = AsyncMock(return_value=mock_response)
 
     provider = AzureOpenAIChatProvider(
         endpoint="https://mock.openai.azure.com/",
         api_key="mock-key",
         api_version="2024-02-01",
         deployment_name="gpt-4o",
-        client=mock_client,
+        llm=mock_llm,
     )
 
     with pytest.raises(GenerationException) as exc_info:

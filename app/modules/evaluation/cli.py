@@ -11,6 +11,8 @@ from app.modules.evaluation.dataset import load_evaluation_dataset
 from app.modules.evaluation.runner import EvaluationRunner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-8s | %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("evaluation.cli")
 
 

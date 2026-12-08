@@ -59,6 +59,7 @@ def get_retrieval_service(
         hybrid_bm25_top_k=settings.HYBRID_BM25_TOP_K,
         hybrid_rrf_k=settings.HYBRID_RRF_K,
         candidate_pool_size=settings.DEFAULT_CANDIDATE_POOL_SIZE,
+        similarity_threshold=settings.SIMILARITY_THRESHOLD,
     )
 
 

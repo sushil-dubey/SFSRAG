@@ -22,7 +22,7 @@ from app.modules.indexing.schemas import DocumentIndexingRecord, IndexingStageSt
 from app.modules.indexing.service import IndexingService
 from app.modules.reranking.reranker import DeterministicV1Reranker
 from app.modules.retrieval.filtering import PolicyScopeFilter
-from app.modules.retrieval.fusion import reciprocal_rank_fusion
+from app.modules.retrieval.fusion import HRPolicyFusionRetriever
 from app.modules.retrieval.schemas import EmployeeContext, RetrievalRequest, RetrievedChunk
 from app.modules.retrieval.service import RetrievalService
 
@@ -191,21 +191,60 @@ def test_sqlite_fts5_generation_pruning():
 # ==============================================================================
 
 
-def _make_dummy_chunk(chunk_id: str, similarity: float = 0.8, bm25_score: float = 1.0) -> RetrievedChunk:
-    return RetrievedChunk(
-        chunk_id=chunk_id,
-        document_id="doc-01",
-        document_name="Test Policy",
-        document_type="policy",
-        version=1,
-        content=f"Content for {chunk_id}",
-        heading="Section 1",
-        page_start=1,
-        page_end=1,
-        similarity_score=similarity,
-        bm25_score=bm25_score,
-        school_id="SCH001",
+def _make_dummy_node(
+    chunk_id: str,
+    similarity: float = 0.0,
+    bm25_score: float = None,
+    mode: str = "dense",
+):
+    from llama_index.core.schema import NodeWithScore, TextNode
+
+    meta = {
+        "chunk_id": chunk_id,
+        "document_id": "doc-01",
+        "document_name": "Test Policy",
+        "document_type": "policy",
+        "version": 1,
+        "heading": "Section 1",
+        "page_start": 1,
+        "page_end": 1,
+        "similarity_score": similarity if mode == "dense" else 0.0,
+        "dense_score": similarity if mode == "dense" else None,
+        "bm25_score": bm25_score if mode == "bm25" else None,
+        "school_id": "SCH001",
+        "retrieval_mode": mode,
+    }
+    score = similarity if mode == "dense" else float(bm25_score or 0.0)
+    return NodeWithScore(
+        node=TextNode(id_=chunk_id, text=f"Content for {chunk_id}", metadata=meta),
+        score=score,
     )
+
+
+def _run_fusion(dense_nodes, bm25_nodes, k: int = 60, top_k: int = 10):
+    from llama_index.core.base.base_retriever import BaseRetriever
+    from llama_index.core.schema import QueryBundle
+    from app.modules.retrieval.retrievers import node_with_score_to_retrieved_chunk
+
+    class _ListRetriever(BaseRetriever):
+        def __init__(self, nodes):
+            super().__init__()
+            self._nodes = nodes
+
+        def _retrieve(self, query_bundle):
+            return self._nodes
+
+        async def _aretrieve(self, query_bundle):
+            return self._nodes
+
+    fusion = HRPolicyFusionRetriever(
+        retrievers=[_ListRetriever(dense_nodes), _ListRetriever(bm25_nodes)],
+        similarity_top_k=max(1, top_k),
+        rrf_k=k,
+        use_async=False,
+    )
+    fused_nodes = fusion.retrieve(QueryBundle(query_str="test"))
+    return [node_with_score_to_retrieved_chunk(n) for n in fused_nodes]
 
 
 def test_rrf_both_streams_overlapping():
@@ -213,68 +252,61 @@ def test_rrf_both_streams_overlapping():
     # Chunk A: Dense rank 1, BM25 rank 2
     # Chunk B: Dense rank 2, not in BM25
     # Chunk C: BM25 rank 1, not in Dense
-    dense = [_make_dummy_chunk("A", similarity=0.95), _make_dummy_chunk("B", similarity=0.85)]
-    bm25 = [_make_dummy_chunk("C", bm25_score=2.5), _make_dummy_chunk("A", bm25_score=1.8)]
+    dense = [_make_dummy_node("A", similarity=0.95, mode="dense"), _make_dummy_node("B", similarity=0.85, mode="dense")]
+    bm25 = [_make_dummy_node("C", bm25_score=2.5, mode="bm25"), _make_dummy_node("A", bm25_score=1.8, mode="bm25")]
 
-    fused = reciprocal_rank_fusion(dense, bm25, k=60)
+    fused = _run_fusion(dense, bm25, k=60)
 
     # Chunk A should be #1 because it has rank 1 in dense and rank 2 in BM25
     assert len(fused) == 3
     assert fused[0].chunk_id == "A"
     expected_rrf_a = round((1.0 / (60 + 1)) + (1.0 / (60 + 2)), 6)
     assert fused[0].rrf_score == expected_rrf_a
-    assert fused[0].dense_rank == 1
-    assert fused[0].bm25_rank == 2
     assert fused[0].dense_score == 0.95
     assert fused[0].retrieval_mode == "hybrid"
 
     # Chunk C: only BM25 rank 1 -> 1 / (60 + 1) = 0.016393
     # Chunk B: only Dense rank 2 -> 1 / (60 + 2) = 0.016129
     assert fused[1].chunk_id == "C"
-    assert fused[1].dense_rank is None
-    assert fused[1].bm25_rank == 1
+    assert fused[1].bm25_score == 2.5
 
     assert fused[2].chunk_id == "B"
-    assert fused[2].dense_rank == 2
-    assert fused[2].bm25_rank is None
+    assert fused[2].dense_score == 0.85
 
 
 def test_rrf_deduplication():
     """Verify RRF deduplicates identical chunk IDs and merges metadata."""
-    chunk1 = _make_dummy_chunk("C1", similarity=0.9)
-    chunk2 = _make_dummy_chunk("C1", bm25_score=3.2)
+    chunk1 = _make_dummy_node("C1", similarity=0.9, mode="dense")
+    chunk2 = _make_dummy_node("C1", bm25_score=3.2, mode="bm25")
 
-    fused = reciprocal_rank_fusion([chunk1], [chunk2], k=60)
+    fused = _run_fusion([chunk1], [chunk2], k=60)
     assert len(fused) == 1
     assert fused[0].chunk_id == "C1"
-    assert fused[0].dense_rank == 1
-    assert fused[0].bm25_rank == 1
+    assert fused[0].dense_score == 0.9
     assert fused[0].bm25_score == 3.2
 
 
 def test_rrf_empty_dense_stream():
     """Verify RRF safely handles empty dense list (BM25 only)."""
-    bm25 = [_make_dummy_chunk("BM-1", bm25_score=2.0), _make_dummy_chunk("BM-2", bm25_score=1.5)]
-    fused = reciprocal_rank_fusion([], bm25, k=60)
+    bm25 = [_make_dummy_node("BM-1", bm25_score=2.0, mode="bm25"), _make_dummy_node("BM-2", bm25_score=1.5, mode="bm25")]
+    fused = _run_fusion([], bm25, k=60)
     assert len(fused) == 2
     assert fused[0].chunk_id == "BM-1"
-    assert fused[0].bm25_rank == 1
     assert fused[0].rrf_score == round(1.0 / (60 + 1), 6)
 
 
 def test_rrf_empty_bm25_stream():
     """Verify RRF safely handles empty BM25 list (Dense only)."""
-    dense = [_make_dummy_chunk("D-1", similarity=0.92)]
-    fused = reciprocal_rank_fusion(dense, [], k=60)
+    dense = [_make_dummy_node("D-1", similarity=0.92, mode="dense")]
+    fused = _run_fusion(dense, [], k=60)
     assert len(fused) == 1
     assert fused[0].chunk_id == "D-1"
-    assert fused[0].dense_rank == 1
     assert fused[0].rrf_score == round(1.0 / (60 + 1), 6)
 
 
 def test_rrf_both_empty():
     """Verify RRF with two empty lists returns empty list."""
-    fused = reciprocal_rank_fusion([], [], k=60)
+    fused = _run_fusion([], [], k=60)
     assert fused == []
 
 
@@ -1164,16 +1196,10 @@ def test_reranker_and_context_builder_with_all_three_candidate_types():
     assert "[Source 3:" in build_result.assembled_context
 
 
-def test_reranker_formula_no_double_counting():
-    """Verify reranker formula strictly isolates semantic vector similarity (s_sem) from lexical score (s_lex).
-
-    RRF combines rank positions at the retrieval stage; DeterministicV1Reranker evaluates:
-        composite = w_sem * s_sem + w_lex * s_lex + w_head * s_head
-    where s_sem is strictly chunk.similarity_score and does NOT ingest rrf_score or bm25_score.
-    """
+def test_reranker_hybrid_rrf_normalization_preserves_bm25_hits():
+    """Verify hybrid BM25-only chunks receive normalized RRF credit instead of being penalized at 0.0."""
     reranker = DeterministicV1Reranker(semantic_weight=0.5, lexical_weight=0.3, heading_weight=0.2)
 
-    # Chunk with high RRF score but zero vector similarity (BM25 only)
     bm25_chunk = RetrievedChunk(
         chunk_id="chk-bm-pure",
         document_id="doc-01",
@@ -1202,14 +1228,13 @@ def test_reranker_formula_no_double_counting():
     assert len(ranked) == 1
     r = ranked[0]
 
-    # Verify s_sem was 0.0 (not inflated by rrf_score)
     expected_lexical = r.lexical_score
     expected_heading = r.heading_score
-    expected_composite = round((0.5 * 0.0) + (0.3 * expected_lexical) + (0.2 * expected_heading), 4)
+    expected_composite = round((0.5 * 1.0) + (0.3 * expected_lexical) + (0.2 * expected_heading), 4)
 
     assert r.rerank_score == expected_composite
     assert r.similarity_score == 0.0
-    assert "sem=0.0000*0.50" in r.score_explanation
+    assert "rrf_norm=1.0000" in r.score_explanation
 
 
 @pytest.mark.asyncio
@@ -1666,3 +1691,255 @@ def test_rrf_and_final_reranking_tracing():
     assert ranked[1].rerank_rank == 2
 
 
+
+# ==============================================================================
+# 8. LlamaIndex QueryFusionRetriever RRF, Dense Pre-Filtering & Threshold Tests
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_llamaindex_query_fusion_retriever_rrf_chunk_id_dedup():
+    """Verify HRPolicyFusionRetriever (LlamaIndex QueryFusionRetriever) fuses by chunk_id even with differing metadata."""
+    from llama_index.core.base.base_retriever import BaseRetriever
+    from llama_index.core.retrievers import QueryFusionRetriever
+    from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+    from app.modules.retrieval.fusion import HRPolicyFusionRetriever
+
+    class _StubRetriever(BaseRetriever):
+        def __init__(self, nodes):
+            super().__init__()
+            self._nodes = nodes
+
+        def _retrieve(self, query_bundle):
+            return self._nodes
+
+        async def _aretrieve(self, query_bundle):
+            return self._nodes
+
+    dense_nodes = [
+        NodeWithScore(
+            node=TextNode(
+                id_="chk-1_g1",
+                text="Annual leave is 24 days.",
+                metadata={"chunk_id": "chk-1", "similarity_score": 0.91, "dense_score": 0.91, "dense_rank": 1, "embedding_model": "small"},
+            ),
+            score=0.91,
+        ),
+        NodeWithScore(
+            node=TextNode(
+                id_="chk-2_g1",
+                text="Sick leave is 14 days.",
+                metadata={"chunk_id": "chk-2", "similarity_score": 0.85, "dense_score": 0.85, "dense_rank": 2, "embedding_model": "small"},
+            ),
+            score=0.85,
+        ),
+    ]
+    bm25_nodes = [
+        NodeWithScore(
+            node=TextNode(
+                id_="chk-2",
+                text="Sick leave is 14 days.",
+                metadata={"chunk_id": "chk-2", "similarity_score": 0.0, "bm25_score": 4.2, "bm25_rank": 1},
+            ),
+            score=4.2,
+        ),
+        NodeWithScore(
+            node=TextNode(
+                id_="chk-3",
+                text="Maternity leave is 16 weeks.",
+                metadata={"chunk_id": "chk-3", "similarity_score": 0.0, "bm25_score": 3.1, "bm25_rank": 2},
+            ),
+            score=3.1,
+        ),
+    ]
+
+    fusion = HRPolicyFusionRetriever(
+        retrievers=[_StubRetriever(dense_nodes), _StubRetriever(bm25_nodes)],
+        similarity_top_k=5,
+        rrf_k=60,
+        use_async=True,
+    )
+    assert isinstance(fusion, QueryFusionRetriever)
+
+    fused = await fusion.aretrieve(QueryBundle(query_str="sick leave"))
+    assert len(fused) == 3
+    # chk-2 appears in both streams (dense rank 2, bm25 rank 1) -> highest RRF score
+    assert fused[0].node.metadata["chunk_id"] == "chk-2"
+    assert fused[0].node.metadata["dense_score"] == 0.85
+    assert fused[0].node.metadata["dense_rank"] == 2
+    assert fused[0].node.metadata["bm25_score"] == 4.2
+    assert fused[0].node.metadata["bm25_rank"] == 1
+    assert fused[0].node.metadata["rrf_score"] == round((1.0 / 62) + (1.0 / 61), 6)
+    assert fused[0].node.metadata["retrieval_mode"] == "hybrid"
+
+
+@pytest.mark.asyncio
+async def test_dense_retrieval_applies_tenant_where_prefilter():
+    """Verify dense vector retrieval passes Chroma tenant pre-filter so unrelated schools do not starve target."""
+    from tests.test_retrieval import (
+        MockEmbeddingProvider,
+        _FakeAsyncDatabase,
+        _FakeChromaService,
+        _build_test_chunk_meta,
+        _build_test_document,
+    )
+    from app.modules.indexing.repository import IndexingRepository, VectorIndexRepository
+    from app.modules.ingestion.repository import DocumentRepository
+
+    db = _FakeAsyncDatabase()
+    doc_repo = DocumentRepository(db)
+    indexing_repo = IndexingRepository(db)
+    vector_repo = VectorIndexRepository(_FakeChromaService())
+    emb_provider = MockEmbeddingProvider()
+
+    await db["documents"].replace_one(
+        {"document_id": "doc-other"}, _build_test_document("doc-other", school_id="SCH-OTHER"), upsert=True
+    )
+    await db["document_indexing_tracking"].replace_one(
+        {"document_id": "doc-other"},
+        {"document_id": "doc-other", "active_generation": 1, "indexing_status": "indexed"},
+        upsert=True,
+    )
+    await db["documents"].replace_one(
+        {"document_id": "doc-target"}, _build_test_document("doc-target", school_id="SCH-TARGET"), upsert=True
+    )
+    await db["document_indexing_tracking"].replace_one(
+        {"document_id": "doc-target"},
+        {"document_id": "doc-target", "active_generation": 1, "indexing_status": "indexed"},
+        upsert=True,
+    )
+
+    # 10 chunks for SCH-OTHER closer to query vector, 1 chunk for SCH-TARGET slightly further
+    other_ids = [f"doc-other_chunk_{i}_g1" for i in range(10)]
+    other_embs = [[0.01] * 1536 for _ in range(10)]
+    other_docs = [f"Other school leave clause {i}" for i in range(10)]
+    other_metas = [_build_test_chunk_meta("doc-other", i, generation=1, school_id="SCH-OTHER") for i in range(10)]
+
+    vector_repo.upsert_vectors(
+        ids=other_ids + ["doc-target_chunk_0_g1"],
+        embeddings=other_embs + [[0.20] * 1536],
+        documents=other_docs + ["Target school leave clause"],
+        metadatas=other_metas + [_build_test_chunk_meta("doc-target", 0, generation=1, school_id="SCH-TARGET")],
+    )
+
+    service = RetrievalService(
+        document_repo=doc_repo,
+        indexing_repo=indexing_repo,
+        vector_repo=vector_repo,
+        embedding_provider=emb_provider,
+        candidate_pool_size=5,
+    )
+    res = await service.retrieve(
+        request=RetrievalRequest(question="leave clause", top_k=1),
+        school_context=SchoolContext(school_id="SCH-TARGET"),
+    )
+
+    assert len(res.chunks) == 1
+    assert res.chunks[0].document_id == "doc-target"
+    assert res.total_candidates == 1  # Pre-filtered at ChromaDB level
+
+
+@pytest.mark.asyncio
+async def test_hybrid_overfetch_retry_does_not_reembed_query(mock_pipeline_repos):
+    """Verify hybrid dense over-fetch retry reuses the initial query embedding instead of calling embed_texts twice."""
+    doc_repo, indexing_repo, vector_repo, emb_provider = mock_pipeline_repos
+
+    # Initial pool returns only an invalid/unknown doc so retry triggers, then retry returns valid chunk
+    vector_repo.query_vectors.side_effect = [
+        {
+            "ids": [["chk-invalid"]],
+            "documents": [["Unknown doc chunk"]],
+            "metadatas": [[{"chunk_id": "chk-invalid", "document_id": "missing-doc", "generation": 1, "school_id": "SCH001"}]],
+            "distances": [[0.1]],
+        },
+        {
+            "ids": [["chk-valid"]],
+            "documents": [["Valid probation policy."]],
+            "metadatas": [[{"chunk_id": "chk-valid", "document_id": "doc-01", "generation": 1, "school_id": "SCH001"}]],
+            "distances": [[0.15]],
+        },
+    ]
+    vector_repo.count.return_value = 50
+
+    async def mock_get_by_id(doc_id: str):
+        if doc_id == "doc-01":
+            return {
+                "document_id": "doc-01",
+                "document_name": "Policy",
+                "document_type": "policy",
+                "version": 1,
+                "status": "ready",
+                "school_id": "SCH001",
+            }
+        return None
+
+    doc_repo.get_by_id.side_effect = mock_get_by_id
+    bm25_provider = SQLiteFTSBM25IndexProvider(db_path=":memory:")
+
+    service = RetrievalService(
+        document_repo=doc_repo,
+        indexing_repo=indexing_repo,
+        vector_repo=vector_repo,
+        embedding_provider=emb_provider,
+        bm25_provider=bm25_provider,
+        retrieval_mode="hybrid",
+        candidate_pool_size=5,
+        hybrid_dense_top_k=5,
+    )
+
+    res = await service.retrieve(
+        request=RetrievalRequest(question="probation policy", top_k=2),
+        school_context=SchoolContext(school_id="SCH001"),
+    )
+
+    assert len(res.chunks) == 1
+    assert res.chunks[0].chunk_id == "chk-valid"
+    assert emb_provider.embed_texts.await_count == 1
+    bm25_provider.close()
+
+
+@pytest.mark.asyncio
+async def test_similarity_threshold_filters_dense_but_preserves_bm25(mock_pipeline_repos):
+    """Verify similarity_threshold drops low-similarity dense chunks without dropping BM25 lexical matches."""
+    doc_repo, indexing_repo, vector_repo, emb_provider = mock_pipeline_repos
+
+    # Dense candidate has dist=3.0 -> sim = 1/(1+3.0) = 0.25 (< threshold 0.6)
+    vector_repo.query_vectors.return_value = {
+        "ids": [["chk-low-sim"]],
+        "documents": [["Unrelated weak vector match."]],
+        "metadatas": [[{"chunk_id": "chk-low-sim", "document_id": "doc-01", "generation": 1, "school_id": "SCH001"}]],
+        "distances": [[3.0]],
+    }
+    vector_repo.count.return_value = 1
+
+    bm25_provider = SQLiteFTSBM25IndexProvider(db_path=":memory:")
+    bm25_provider.index_chunks([
+        BM25ChunkRecord(
+            chunk_id="chk-bm25-hit",
+            document_id="doc-01",
+            generation=1,
+            content="Gratuity payout eligibility after 5 years of continuous service.",
+            document_name="Benefits Policy",
+            school_id="SCH001",
+        )
+    ])
+
+    service = RetrievalService(
+        document_repo=doc_repo,
+        indexing_repo=indexing_repo,
+        vector_repo=vector_repo,
+        embedding_provider=emb_provider,
+        bm25_provider=bm25_provider,
+        retrieval_mode="hybrid",
+        similarity_threshold=0.6,
+    )
+
+    res = await service.retrieve(
+        request=RetrievalRequest(question="gratuity payout eligibility", top_k=5),
+        school_context=SchoolContext(school_id="SCH001"),
+    )
+
+    ids = [c.chunk_id for c in res.chunks]
+    assert "chk-low-sim" not in ids
+    assert "chk-bm25-hit" in ids
+    bm25_provider.close()

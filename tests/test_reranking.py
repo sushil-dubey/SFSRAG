@@ -152,3 +152,52 @@ def test_reranker_preserves_original_scores_and_metadata():
     assert res.school_id == "sch-001"
     assert res.group_id == "grp-001"
     assert res.branch_id == "br-001"
+
+
+def test_reranker_hybrid_bm25_only_chunk_not_penalized():
+    """Verify a top-RRF BM25-only chunk outranks a weak dense-only chunk in hybrid mode."""
+    reranker = DeterministicV1Reranker(semantic_weight=0.5, lexical_weight=0.3, heading_weight=0.2)
+
+    weak_dense = RetrievedChunk(
+        chunk_id="chk-weak-dense",
+        document_id="doc-1",
+        document_name="HR Manual",
+        document_type="policy",
+        version=1,
+        content="General office working hours and badge access rules.",
+        heading="Office Hours",
+        heading_path=["General", "Office Hours"],
+        page_start=1,
+        page_end=1,
+        similarity_score=0.55,
+        dense_score=0.55,
+        dense_rank=3,
+        rrf_score=0.015873,
+        retrieval_mode="hybrid",
+    )
+    strong_bm25 = RetrievedChunk(
+        chunk_id="chk-strong-bm25",
+        document_id="doc-1",
+        document_name="HR Manual",
+        document_type="policy",
+        version=1,
+        content="VDU screen work requires at least 10 minutes break per 60 minutes.",
+        heading="VDU Guidelines",
+        heading_path=["Health", "VDU Guidelines"],
+        page_start=12,
+        page_end=12,
+        similarity_score=0.0,
+        bm25_score=5.2,
+        bm25_rank=1,
+        rrf_score=0.016393,
+        retrieval_mode="hybrid",
+    )
+
+    ranked = reranker.rerank(
+        query="VDU screen break guidelines",
+        chunks=[weak_dense, strong_bm25],
+        keywords=["vdu", "screen", "break"],
+    )
+
+    assert ranked[0].chunk_id == "chk-strong-bm25"
+    assert ranked[0].rerank_score > ranked[1].rerank_score

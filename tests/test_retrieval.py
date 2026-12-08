@@ -88,6 +88,21 @@ class _FakeChromaCollection:
                 "metadata": metadatas[i] if metadatas else {},
             }
 
+    def add(self, ids, embeddings=None, documents=None, metadatas=None):
+        return self.upsert(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
+
+    def delete(self, ids=None, where=None):
+        if ids:
+            for id_val in ids:
+                self.items.pop(id_val, None)
+        elif where:
+            to_delete = [
+                id_val for id_val, item in self.items.items()
+                if self._match_where(item["metadata"], where)
+            ]
+            for id_val in to_delete:
+                self.items.pop(id_val, None)
+
     def get(self, ids=None, where=None, include=None):
         matched = []
         for id_val, item in self.items.items():
@@ -105,7 +120,11 @@ class _FakeChromaCollection:
 
     def query(self, query_embeddings, n_results=10, where=None, include=None):
         matched = []
-        q_vec = query_embeddings[0] if query_embeddings else []
+        q_vec = (
+            query_embeddings[0]
+            if query_embeddings and isinstance(query_embeddings[0], (list, tuple))
+            else (query_embeddings or [])
+        )
         for id_val, item in self.items.items():
             if where and not self._match_where(item["metadata"], where):
                 continue
@@ -132,12 +151,16 @@ class _FakeChromaCollection:
             return True
         if "$and" in where:
             return all(self._match_where(meta, cond) for cond in where["$and"])
+        if "$or" in where:
+            return any(self._match_where(meta, cond) for cond in where["$or"])
         for k, v in where.items():
             if isinstance(v, dict):
                 for op, val in v.items():
                     if op == "$eq" and meta.get(k) != val:
                         return False
                     if op == "$ne" and meta.get(k) == val:
+                        return False
+                    if op == "$in" and meta.get(k) not in val:
                         return False
             else:
                 if meta.get(k) != v:

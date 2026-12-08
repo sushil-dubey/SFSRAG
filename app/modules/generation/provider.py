@@ -1,14 +1,16 @@
-"""LLM Provider abstraction and Azure OpenAI implementation for Phase 8."""
+"""LLM Provider abstraction and LlamaIndex Azure OpenAI implementation."""
 
 from abc import ABC, abstractmethod
 import asyncio
 import logging
 from typing import Optional
+
+from llama_index.core.llms import ChatMessage, MessageRole
+from llama_index.llms.azure_openai import AzureOpenAI
 from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
-    AsyncAzureOpenAI,
     RateLimitError,
 )
 
@@ -48,7 +50,7 @@ class BaseLLMProvider(ABC):
 
 
 class AzureOpenAIChatProvider(BaseLLMProvider):
-    """Azure OpenAI Chat Completions provider implementation."""
+    """Azure OpenAI Chat Completions provider backed by LlamaIndex AzureOpenAI."""
 
     def __init__(
         self,
@@ -59,7 +61,7 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
         temperature: float = 0.0,
         max_tokens: int = 1024,
         timeout_seconds: float = 30.0,
-        client: Optional[AsyncAzureOpenAI] = None,
+        llm: Optional[AzureOpenAI] = None,
     ) -> None:
         self.endpoint = endpoint
         self.api_version = api_version
@@ -68,15 +70,28 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
         self.max_tokens = max_tokens
         self.timeout_seconds = timeout_seconds
 
-        if client is not None:
-            self.client = client
+        if llm is not None:
+            self.llm = llm
         else:
-            self.client = AsyncAzureOpenAI(
+            self.llm = AzureOpenAI(
+                engine=self.deployment_name,
+                model=self.deployment_name,
                 azure_endpoint=self.endpoint,
                 api_key=api_key or "dummy-key",
                 api_version=self.api_version,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
                 timeout=self.timeout_seconds,
+                additional_kwargs={"response_format": {"type": "json_object"}},
             )
+
+        # Log: record LlamaIndex chat provider initialization
+        logger.info(
+            "Initialized LlamaIndex AzureOpenAIChatProvider (deployment=%s, temperature=%.2f, max_tokens=%d)",
+            self.deployment_name,
+            self.temperature,
+            self.max_tokens,
+        )
 
     def get_model_name(self) -> str:
         """Return the Azure OpenAI chat deployment name."""
@@ -89,20 +104,27 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> str:
-        """Generate text using Azure OpenAI Chat Completions with JSON mode."""
+        """Generate JSON-formatted text using LlamaIndex AzureOpenAI chat completions."""
         temp = self.temperature if temperature is None else temperature
         tokens = self.max_tokens if max_tokens is None else max_tokens
 
         messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            ChatMessage(role=MessageRole.SYSTEM, content=system_prompt),
+            ChatMessage(role=MessageRole.USER, content=user_prompt),
         ]
+
+        # Log: record outgoing LlamaIndex chat completion request
+        logger.info(
+            "Requesting chat completion via LlamaIndex AzureOpenAI (deployment=%s, temp=%.2f, max_tokens=%d)",
+            self.deployment_name,
+            temp,
+            tokens,
+        )
 
         try:
             response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=self.deployment_name,
-                    messages=messages,
+                self.llm.achat(
+                    messages,
                     temperature=temp,
                     max_tokens=tokens,
                     response_format={"type": "json_object"},
@@ -110,21 +132,24 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
                 timeout=self.timeout_seconds,
             )
         except (APITimeoutError, asyncio.TimeoutError) as exc:
-            logger.error("Azure OpenAI chat request timed out after %.1fs: %s", self.timeout_seconds, exc)
+            # Log: record Azure OpenAI chat timeout error
+            logger.error("LlamaIndex Azure OpenAI chat request timed out after %.1fs: %s", self.timeout_seconds, exc)
             raise GenerationException(
                 message=f"Azure OpenAI chat request timed out after {self.timeout_seconds}s",
                 error_code="AZURE_OPENAI_TIMEOUT",
                 status_code=504,
             ) from exc
         except RateLimitError as exc:
-            logger.error("Azure OpenAI rate limit encountered: %s", exc)
+            # Log: record Azure OpenAI rate limit error
+            logger.error("LlamaIndex Azure OpenAI rate limit encountered: %s", exc)
             raise GenerationException(
                 message="Azure OpenAI service rate limit exceeded. Please retry shortly.",
                 error_code="AZURE_OPENAI_RATE_LIMIT",
                 status_code=429,
             ) from exc
         except (APIConnectionError, APIStatusError) as exc:
-            logger.error("Azure OpenAI API status/connection error: %s", exc)
+            # Log: record Azure OpenAI API status or connection error
+            logger.error("LlamaIndex Azure OpenAI API status/connection error: %s", exc)
             raise GenerationException(
                 message=f"Azure OpenAI service error: {exc}",
                 error_code="AZURE_OPENAI_API_ERROR",
@@ -133,21 +158,22 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
         except AppException:
             raise
         except Exception as exc:
-            logger.error("Unexpected error during Azure OpenAI chat generation: %s", exc)
+            # Log: record unexpected chat generation error
+            logger.error("Unexpected error during LlamaIndex Azure OpenAI chat generation: %s", exc)
             raise GenerationException(
                 message=f"Azure OpenAI chat generation failed: {exc}",
                 error_code="AZURE_OPENAI_ERROR",
                 status_code=502,
             ) from exc
 
-        if not response or not response.choices:
+        if not response or not getattr(response, "message", None):
             raise GenerationException(
-                message="Azure OpenAI returned an empty choices list",
+                message="Azure OpenAI returned an empty chat response",
                 error_code="EMPTY_GENERATION_ERROR",
                 status_code=502,
             )
 
-        content = response.choices[0].message.content
+        content = response.message.content
         if not content or not content.strip():
             raise GenerationException(
                 message="Azure OpenAI returned empty response content",
@@ -155,4 +181,10 @@ class AzureOpenAIChatProvider(BaseLLMProvider):
                 status_code=502,
             )
 
+        # Log: record successful chat completion character count
+        logger.debug(
+            "Received LlamaIndex chat completion (%d chars, deployment=%s)",
+            len(content),
+            self.deployment_name,
+        )
         return content
