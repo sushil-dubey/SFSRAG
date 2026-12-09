@@ -2,8 +2,10 @@
 
 import logging
 import re
+import time
 from typing import List, Optional, Set
 from app.modules.reranking.base import BaseReranker
+from app.modules.reranking.helpers import build_ranked_chunk, finalize_ranked_chunks, log_rerank_summary
 from app.modules.reranking.schemas import RankedChunk
 from app.modules.retrieval.schemas import RetrievedChunk
 from app.modules.retrieval.understanding import STOP_WORDS
@@ -151,6 +153,7 @@ class DeterministicV1Reranker(BaseReranker):
         if not chunks:
             return []
 
+        start = time.perf_counter()
         query_terms = self._extract_query_terms(query, keywords)
         max_rrf = max(
             (float(c.rrf_score) for c in chunks if c.rrf_score is not None and c.rrf_score > 0.0),
@@ -182,45 +185,22 @@ class DeterministicV1Reranker(BaseReranker):
                 f"[ranking heuristic, not confidence probability]"
             )
 
-            ranked_chunk = RankedChunk(
-                chunk_id=chunk.chunk_id,
-                document_id=chunk.document_id,
-                document_name=chunk.document_name,
-                document_type=chunk.document_type,
-                version=chunk.version,
-                content=chunk.content,
-                heading=chunk.heading,
-                heading_path=chunk.heading_path,
-                page_start=chunk.page_start,
-                page_end=chunk.page_end,
-                similarity_score=chunk.similarity_score,
-                school_id=chunk.school_id,
-                group_id=chunk.group_id,
-                branch_id=chunk.branch_id,
-                effective_from=chunk.effective_from,
-                effective_to=chunk.effective_to,
-                retrieval_mode=chunk.retrieval_mode,
-                dense_score=chunk.dense_score,
-                dense_rank=chunk.dense_rank,
-                bm25_score=chunk.bm25_score,
-                bm25_rank=chunk.bm25_rank,
-                rrf_score=chunk.rrf_score,
-                rerank_score=composite_score,
-                lexical_score=round(s_lex, 4),
-                heading_score=round(s_head, 4),
+            ranked_chunk = build_ranked_chunk(
+                chunk=chunk,
                 original_rank=original_idx,
-                rerank_rank=original_idx,  # Updated after sorting
+                rerank_score=composite_score,
+                lexical_score=s_lex,
+                heading_score=s_head,
                 score_explanation=explanation,
             )
             scored_candidates.append(ranked_chunk)
 
-        # Sort descending by composite rerank score, breaking ties by semantic similarity, then original rank
-        scored_candidates.sort(
-            key=lambda c: (-c.rerank_score, -c.similarity_score, c.original_rank)
+        ranked = finalize_ranked_chunks(scored_candidates)
+        log_rerank_summary(
+            logger,
+            strategy="deterministic",
+            model="v1",
+            ranked=ranked,
+            duration_ms=(time.perf_counter() - start) * 1000.0,
         )
-
-        # Assign final rerank_rank
-        for final_rank, candidate in enumerate(scored_candidates, start=1):
-            candidate.rerank_rank = final_rank
-
-        return scored_candidates
+        return ranked

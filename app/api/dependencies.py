@@ -9,7 +9,7 @@ Authorization and permission validation must always be verified against authenti
 user credentials / tokens in their respective authentication middleware/guards.
 """
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from fastapi import Depends, Header
 from pydantic import BaseModel, ConfigDict, Field
 from app.config import Settings, get_settings
@@ -17,7 +17,11 @@ from app.db.chroma import ChromaDBService, get_chroma_service
 from app.db.mongo import AsyncDatabase, AsyncMongoClient, get_mongo_client, get_mongo_db
 from app.modules.bm25.base import BaseBM25IndexProvider
 
+if TYPE_CHECKING:
+    from app.modules.reranking.base import BaseReranker
+
 _bm25_provider_instance: Optional[BaseBM25IndexProvider] = None
+_reranker_instance: Optional["BaseReranker"] = None
 
 
 def get_bm25_provider(settings: Settings = Depends(get_settings)) -> BaseBM25IndexProvider:
@@ -36,6 +40,22 @@ def reset_bm25_provider() -> None:
     if _bm25_provider_instance is not None:
         _bm25_provider_instance.close()
         _bm25_provider_instance = None
+
+
+def get_reranker_provider(settings: Settings = Depends(get_settings)) -> "BaseReranker":
+    """Dependency provider for the singleton configured chunk reranker."""
+    global _reranker_instance
+    if _reranker_instance is None:
+        from app.modules.reranking.factory import create_reranker
+
+        _reranker_instance = create_reranker(settings)
+    return _reranker_instance
+
+
+def reset_reranker_provider() -> None:
+    """Reset the singleton reranker instance (used during shutdown and testing)."""
+    global _reranker_instance
+    _reranker_instance = None
 
 
 class SchoolContext(BaseModel):
@@ -103,6 +123,8 @@ __all__ = [
     "get_chroma_service",
     "get_bm25_provider",
     "reset_bm25_provider",
+    "get_reranker_provider",
+    "reset_reranker_provider",
     "get_school_context",
     "get_tenant_id_header",
     "SchoolContext",

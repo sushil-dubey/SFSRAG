@@ -5,11 +5,13 @@ from fastapi import APIRouter, Depends, status
 from app.api.dependencies import (
     SchoolContext,
     Settings,
+    get_reranker_provider,
     get_school_context,
     get_settings,
 )
 from app.modules.context.schemas import ContextRequest, ContextResponse
 from app.modules.context.service import ContextService
+from app.modules.reranking.base import BaseReranker
 from app.modules.retrieval.router import get_retrieval_service
 from app.modules.retrieval.service import RetrievalService
 from app.schemas.common import ApiResponse
@@ -19,11 +21,13 @@ router = APIRouter(tags=["Query & Context"])
 
 def get_context_service(
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    reranker: BaseReranker = Depends(get_reranker_provider),
     settings: Settings = Depends(get_settings),
 ) -> ContextService:
     """Dependency provider for ContextService."""
     return ContextService(
         retrieval_service=retrieval_service,
+        reranker=reranker,
         default_top_k=settings.RERANK_TOP_K,
         default_token_budget=settings.CONTEXT_TOKEN_BUDGET,
     )

@@ -160,7 +160,9 @@ else:
                     use_container_width=True,
                 )
 
-        csv_path = selected_report_path.parent / selected_report_path.name.replace("evaluation_report_", "evaluation_cases_").replace(".json", ".csv")
+        csv_path = selected_report_path.parent / selected_report_path.name.replace("evaluation_report_", "evaluation_").replace(".json", ".csv")
+        if not csv_path.exists():
+            csv_path = selected_report_path.parent / selected_report_path.name.replace("evaluation_report_", "evaluation_cases_").replace(".json", ".csv")
         with dl_col2:
             if csv_path.exists():
                 with open(csv_path, "r", encoding="utf-8") as f:

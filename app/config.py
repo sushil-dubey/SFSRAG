@@ -238,6 +238,44 @@ class Settings(BaseSettings):
     )
 
     # Reranking & Context Assembly Configuration (Phase 7)
+    RERANKER_MODE: str = Field(
+        default="deterministic",
+        description="Reranker strategy: 'deterministic', 'flashrank', or 'bge'",
+    )
+    FLASHRANK_MODEL: str = Field(
+        default="ms-marco-MultiBERT-L-12",
+        description="FlashRank ONNX cross-encoder model name",
+    )
+    FLASHRANK_MAX_LENGTH: int = Field(
+        default=512,
+        ge=64,
+        le=4096,
+        description="Maximum token length for FlashRank cross-encoder inputs",
+    )
+    FLASHRANK_CACHE_DIR: str = Field(
+        default="./data/models/flashrank",
+        description="Local cache directory for downloaded FlashRank ONNX models",
+    )
+    BGE_RERANKER_MODEL: str = Field(
+        default="BAAI/bge-reranker-v2-m3",
+        description="HuggingFace model ID or local path for BGE cross-encoder reranker",
+    )
+    BGE_MAX_LENGTH: int = Field(
+        default=1024,
+        ge=64,
+        le=8192,
+        description="Maximum token length for BGE cross-encoder inputs",
+    )
+    BGE_BATCH_SIZE: int = Field(
+        default=16,
+        ge=1,
+        le=128,
+        description="Batch size for BGE cross-encoder scoring",
+    )
+    BGE_DEVICE: str | None = Field(
+        default=None,
+        description="Optional device override for BGE reranker (e.g., 'cpu', 'cuda'); auto-detects when None",
+    )
     RERANK_TOP_K: int = Field(
         default=10,
         ge=1,
@@ -250,6 +288,16 @@ class Settings(BaseSettings):
         le=16000,
         description="Default token budget for context window assembly",
     )
+
+    @field_validator("RERANKER_MODE", mode="before")
+    @classmethod
+    def validate_reranker_mode(cls, value: str) -> str:
+        """Normalize and validate RERANKER_MODE."""
+        normalized = (value or "deterministic").strip().lower()
+        allowed = {"deterministic", "flashrank", "bge"}
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported RERANKER_MODE '{value}'. Allowed values: {sorted(allowed)}")
+        return normalized
 
 
 @lru_cache()

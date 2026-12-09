@@ -14,9 +14,6 @@ from app.api.dependencies import (
     get_settings,
 )
 from app.db.chroma import ChromaDBService
-from app.modules.chunking.repository import ChunkRepository
-from app.modules.extraction.repository import ExtractionRepository
-from app.modules.indexing.repository import IndexingRepository, VectorIndexRepository
 from app.modules.ingestion.repository import DocumentRepository
 from app.modules.ingestion.schemas import (
     DocumentFilterParams,
@@ -26,7 +23,6 @@ from app.modules.ingestion.schemas import (
 )
 from app.modules.ingestion.service import IngestionService
 from app.modules.ingestion.storage import LocalStorageService
-from app.modules.processing.repository import ProcessedRepository
 from app.schemas.common import ApiResponse, PaginatedData
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -39,6 +35,12 @@ def get_ingestion_service(
     settings: Settings = Depends(get_settings),
 ) -> IngestionService:
     """Dependency provider for IngestionService with downstream cascading cleanup stores."""
+    # Defer downstream repository imports to avoid circular imports across modules.
+    from app.modules.chunking.repository import ChunkRepository
+    from app.modules.extraction.repository import ExtractionRepository
+    from app.modules.indexing.repository import IndexingRepository, VectorIndexRepository
+    from app.modules.processing.repository import ProcessedRepository
+
     repository = DocumentRepository(db, collection_name=settings.DOCUMENTS_COLLECTION_NAME)
     storage = LocalStorageService(
         upload_dir=settings.UPLOAD_DIR,

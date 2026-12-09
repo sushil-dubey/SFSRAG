@@ -224,7 +224,12 @@ async def main_async() -> int:
         answer_service = mock_answer_svc
     else:
         logger.info("Initializing live production services...")
-        from app.api.dependencies import get_bm25_provider, reset_bm25_provider
+        from app.api.dependencies import (
+            get_bm25_provider,
+            get_reranker_provider,
+            reset_bm25_provider,
+            reset_reranker_provider,
+        )
         from app.config import get_settings
         from app.db.chroma import ChromaDBService
         from app.db.mongo import MongoDatabaseManager
@@ -246,6 +251,7 @@ async def main_async() -> int:
         chroma_svc = ChromaDBService()
         chroma_svc.initialize(settings.CHROMA_PERSIST_DIRECTORY)
         bm25_provider = get_bm25_provider(settings=settings)
+        reranker = get_reranker_provider(settings=settings)
 
         retrieval_service = get_retrieval_service(
             db=db,
@@ -253,7 +259,11 @@ async def main_async() -> int:
             bm25=bm25_provider,
             settings=settings,
         )
-        context_service = get_context_service(retrieval_service=retrieval_service, settings=settings)
+        context_service = get_context_service(
+            retrieval_service=retrieval_service,
+            reranker=reranker,
+            settings=settings,
+        )
         if not args.no_answer_eval:
             answer_service = get_answer_service(context_service=context_service, settings=settings)
 
@@ -271,14 +281,15 @@ async def main_async() -> int:
             await mongo_mgr.close()
             chroma_svc.close()
             reset_bm25_provider()
+            reset_reranker_provider()
 
     # Print Report
     _print_summary_table(summary)
 
     # Export Reports
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp_str = datetime.now().strftime("%H%M%S_%m%d")
     json_path = output_dir / f"evaluation_report_{timestamp_str}.json"
-    csv_path = output_dir / f"evaluation_cases_{timestamp_str}.csv"
+    csv_path = output_dir / f"evaluation_{timestamp_str}.csv"
 
     runner.export_json(summary, json_path)
     runner.export_csv(summary, csv_path)

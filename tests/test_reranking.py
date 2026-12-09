@@ -201,3 +201,129 @@ def test_reranker_hybrid_bm25_only_chunk_not_penalized():
 
     assert ranked[0].chunk_id == "chk-strong-bm25"
     assert ranked[0].rerank_score > ranked[1].rerank_score
+
+
+def test_flashrank_reranker_reorders_and_formats_headings():
+    """Verify FlashRankReranker reorders chunks using ranker scores and includes heading breadcrumbs."""
+    from unittest.mock import MagicMock
+    from app.modules.reranking.cross_encoder import FlashRankReranker
+
+    captured_passages = []
+
+    def fake_rerank(request):
+        passages = request["passages"] if isinstance(request, dict) else request.passages
+        captured_passages.extend(passages)
+        return [
+            {"id": 1, "score": 0.94},
+            {"id": 0, "score": 0.21},
+        ]
+
+    mock_ranker = MagicMock()
+    mock_ranker.rerank.side_effect = fake_rerank
+
+    reranker = FlashRankReranker(model_name="ms-marco-MultiBERT-L-12", ranker=mock_ranker)
+    assert reranker.rerank("leave policy", []) == []
+
+    c1 = _create_sample_chunk(
+        chunk_id="chk-1",
+        content="General onboarding instructions for new employees.",
+        similarity_score=0.90,
+        heading="Onboarding",
+        heading_path=["HR", "Onboarding"],
+    )
+    c2 = _create_sample_chunk(
+        chunk_id="chk-2",
+        content="Probationers are not eligible for earned leave during the first 6 months.",
+        similarity_score=0.70,
+        heading="Earned Leave",
+        heading_path=["Leave Policy", "Earned Leave"],
+    )
+
+    ranked = reranker.rerank("can probationers take earned leave?", [c1, c2])
+
+    assert len(ranked) == 2
+    assert "[Leave Policy > Earned Leave]" in captured_passages[1]["text"]
+    assert ranked[0].chunk_id == "chk-2"
+    assert ranked[0].rerank_rank == 1
+    assert ranked[0].original_rank == 2
+    assert ranked[0].rerank_score == pytest.approx(0.94)
+    assert "flashrank:ms-marco-MultiBERT-L-12" in (ranked[0].score_explanation or "")
+    assert ranked[1].chunk_id == "chk-1"
+    assert ranked[1].rerank_rank == 2
+
+
+def test_bge_reranker_sigmoid_normalization_and_reordering():
+    """Verify BGEReranker normalizes raw logits via sigmoid and reorders chunks."""
+    from unittest.mock import MagicMock
+    from app.modules.reranking.cross_encoder import BGEReranker
+
+    mock_model = MagicMock()
+    # Raw logits: chunk 0 is negative (irrelevant), chunk 1 is strongly positive (relevant)
+    mock_model.predict.return_value = [-2.5, 3.2]
+
+    reranker = BGEReranker(model_name="BAAI/bge-reranker-v2-m3", model=mock_model)
+    assert reranker.rerank("notice period", []) == []
+
+    c1 = _create_sample_chunk(
+        chunk_id="chk-irrelevant",
+        content="Dress code guidelines for campus events.",
+        similarity_score=0.88,
+        heading="Dress Code",
+    )
+    c2 = _create_sample_chunk(
+        chunk_id="chk-notice",
+        content="Confirmed staff must serve a 60-day notice period prior to resignation.",
+        similarity_score=0.72,
+        heading="Notice Period",
+    )
+
+    ranked = reranker.rerank("what is the notice period for confirmed staff?", [c1, c2])
+
+    assert len(ranked) == 2
+    assert ranked[0].chunk_id == "chk-notice"
+    assert ranked[0].rerank_rank == 1
+    assert ranked[0].original_rank == 2
+    assert 0.9 < ranked[0].rerank_score <= 1.0
+    assert 0.0 <= ranked[1].rerank_score < 0.2
+    assert "bge:BAAI/bge-reranker-v2-m3" in (ranked[0].score_explanation or "")
+    assert "raw_logit=3.2000" in (ranked[0].score_explanation or "")
+
+
+def test_reranker_factory_and_settings_validation():
+    """Verify create_reranker selects the configured strategy and Settings validates RERANKER_MODE."""
+    from app.config import Settings
+    from app.modules.reranking.cross_encoder import BGEReranker, FlashRankReranker
+    from app.modules.reranking.factory import create_reranker
+
+    s_det = Settings(RERANKER_MODE="deterministic")
+    assert isinstance(create_reranker(s_det), DeterministicV1Reranker)
+
+    s_flash = Settings(RERANKER_MODE="FLASHRANK", FLASHRANK_MODEL="ms-marco-MultiBERT-L-12")
+    flash_reranker = create_reranker(s_flash)
+    assert isinstance(flash_reranker, FlashRankReranker)
+    assert flash_reranker.model_name == "ms-marco-MultiBERT-L-12"
+
+    s_bge = Settings(RERANKER_MODE="bge", BGE_RERANKER_MODEL="BAAI/bge-reranker-v2-m3")
+    bge_reranker = create_reranker(s_bge)
+    assert isinstance(bge_reranker, BGEReranker)
+    assert bge_reranker.model_name == "BAAI/bge-reranker-v2-m3"
+
+    with pytest.raises(ValueError, match="Unsupported RERANKER_MODE"):
+        Settings(RERANKER_MODE="unknown_mode")
+
+
+def test_reranker_provider_singleton_and_reset():
+    """Verify get_reranker_provider caches singleton and reset_reranker_provider clears it."""
+    from app.api.dependencies import get_reranker_provider, reset_reranker_provider
+    from app.config import Settings
+
+    reset_reranker_provider()
+    settings = Settings(RERANKER_MODE="deterministic")
+    r1 = get_reranker_provider(settings)
+    r2 = get_reranker_provider(settings)
+    assert r1 is r2
+
+    reset_reranker_provider()
+    r3 = get_reranker_provider(settings)
+    assert r3 is not r1
+    reset_reranker_provider()
