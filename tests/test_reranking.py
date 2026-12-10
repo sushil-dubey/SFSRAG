@@ -308,6 +308,12 @@ def test_reranker_factory_and_settings_validation():
     assert isinstance(bge_reranker, BGEReranker)
     assert bge_reranker.model_name == "BAAI/bge-reranker-v2-m3"
 
+    s_bge_large = Settings(RERANKER_MODE="bge_large")
+    bge_large_reranker = create_reranker(s_bge_large)
+    assert isinstance(bge_large_reranker, BGEReranker)
+    assert bge_large_reranker.model_name == "BAAI/bge-reranker-large"
+    assert bge_large_reranker.max_length == 512
+
     with pytest.raises(ValueError, match="Unsupported RERANKER_MODE"):
         Settings(RERANKER_MODE="unknown_mode")
 

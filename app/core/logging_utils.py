@@ -170,7 +170,7 @@ class TimedBlock:
     def _enter(self) -> "TimedBlock":
         self.start_time = time.perf_counter()
         if self.log_start:
-            self.logger.info(
+            self.logger.debug(
                 format_log_msg(
                     module=self.module,
                     status="started",

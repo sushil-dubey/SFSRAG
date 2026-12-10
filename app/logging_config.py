@@ -40,6 +40,7 @@ def setup_logging(log_level: Optional[str] = "INFO") -> None:
     logging.getLogger("chromadb").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 

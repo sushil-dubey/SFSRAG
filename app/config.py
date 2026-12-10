@@ -240,7 +240,7 @@ class Settings(BaseSettings):
     # Reranking & Context Assembly Configuration (Phase 7)
     RERANKER_MODE: str = Field(
         default="deterministic",
-        description="Reranker strategy: 'deterministic', 'flashrank', or 'bge'",
+        description="Reranker strategy: 'deterministic', 'flashrank', 'bge', or 'bge_large'",
     )
     FLASHRANK_MODEL: str = Field(
         default="ms-marco-MultiBERT-L-12",
@@ -276,6 +276,16 @@ class Settings(BaseSettings):
         default=None,
         description="Optional device override for BGE reranker (e.g., 'cpu', 'cuda'); auto-detects when None",
     )
+    BGE_LARGE_MODEL: str = Field(
+        default="BAAI/bge-reranker-large",
+        description="HuggingFace model ID or local path for BGE-large cross-encoder reranker",
+    )
+    BGE_LARGE_MAX_LENGTH: int = Field(
+        default=512,
+        ge=64,
+        le=512,
+        description="Maximum token length for BGE-large (XLM-RoBERTa limit is 512)",
+    )
     RERANK_TOP_K: int = Field(
         default=10,
         ge=1,
@@ -294,7 +304,7 @@ class Settings(BaseSettings):
     def validate_reranker_mode(cls, value: str) -> str:
         """Normalize and validate RERANKER_MODE."""
         normalized = (value or "deterministic").strip().lower()
-        allowed = {"deterministic", "flashrank", "bge"}
+        allowed = {"deterministic", "flashrank", "bge", "bge_large"}
         if normalized not in allowed:
             raise ValueError(f"Unsupported RERANKER_MODE '{value}'. Allowed values: {sorted(allowed)}")
         return normalized

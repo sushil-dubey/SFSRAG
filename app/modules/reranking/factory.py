@@ -43,7 +43,21 @@ def create_reranker(settings: Settings) -> BaseReranker:
             device=settings.BGE_DEVICE,
         )
 
+    if mode == "bge_large":
+        logger.info(
+            "Using BGEReranker (model=%s, max_length=%d, device=%s)",
+            settings.BGE_LARGE_MODEL,
+            settings.BGE_LARGE_MAX_LENGTH,
+            settings.BGE_DEVICE or "auto",
+        )
+        return BGEReranker(
+            model_name=settings.BGE_LARGE_MODEL,
+            max_length=settings.BGE_LARGE_MAX_LENGTH,
+            batch_size=settings.BGE_BATCH_SIZE,
+            device=settings.BGE_DEVICE,
+        )
+
     raise ValueError(
         f"Unsupported RERANKER_MODE '{settings.RERANKER_MODE}'. "
-        "Expected one of: 'deterministic', 'flashrank', 'bge'."
+        "Expected one of: 'deterministic', 'flashrank', 'bge', 'bge_large'."
     )
